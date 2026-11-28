@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>直播翻譯</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font-family:-apple-system,"Noto Sans TC",sans-serif;display:flex;flex-direction:column;height:100vh;height:100dvh}
+header,footer{display:flex;gap:8px;padding:10px;flex-wrap:wrap;align-items:center}
+footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+button,select,input{font-size:16px;border-radius:10px;border:1px solid #444;background:#222;color:#eee;padding:10px 12px}
+input{width:100%;margin:4px 0 10px}
+#start{flex:1;background:#6c4cff;border:0;font-weight:700}
+#start.on{background:#c0392b}
+#status{padding:0 12px;font-size:13px;color:#aaa;min-height:18px}
+main{flex:1;overflow-y:auto;padding:10px}
+.card{background:#1c1c1c;border-radius:12px;padding:12px;margin-bottom:10px}
+.zh{font-size:var(--zh,24px);line-height:1.45}
+.ko{font-size:calc(var(--zh,24px)*.65);color:#999;margin-top:4px}
+body.zhonly .ko{display:none}
+dialog{background:#1a1a1a;color:#eee;border:1px solid #444;border-radius:14px;width:min(92vw,460px)}
+</style>
+</head>
+<body>
+<header>
+  <select id="source" aria-label="收音方式">
+    <option value="speech">麥克風（瀏覽器辨識）</option>
+    <option value="mic">麥克風（Asr）</option>
+    <option value="tab">電腦分頁聲音（Asr）</option>
+  </select>
+  <button id="aa">Aa</button>
+  <button id="bi">雙語</button>
+  <button id="cfg">設定</button>
+</header>
+<div id="status"></div>
+<main id="list"></main>
+<footer>
+  <button id="start">開始</button>
+  <button id="copy">一鍵複製</button>
+  <button id="hist">紀錄</button>
+</footer>
+
+<dialog id="dSet">
+  <label>Base URL（照學校使用說明填，通常以 /v1 結尾）<input id="base" inputmode="url" autocapitalize="off"></label>
+  <label>API Key<input id="key" type="password" autocomplete="off"></label>
+  <label>翻譯模型<input id="model" autocapitalize="off"></label>
+  <label>語音辨識模型<input id="asr" autocapitalize="off"></label>
+  <button id="test">測試連線</button> <button id="save">儲存</button>
+  <p id="testOut"></p>
+</dialog>
+<dialog id="dHist"><div id="histList"></div><button id="closeHist">關閉</button></dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},
+  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{status('無法儲存，請先複製逐字稿')}}};
+const cfg=Object.assign({base:'',key:'',model:'Furen-std',asr:'Asr'},store.get('cfg',{}));
+const ui=Object.assign({size:1,bi:true},store.get('ui',{}));
+let session=null,running=false,stopFn=null,lock=null,queue=Promise.resolve();
+
+function status(t){$('status').textContent=t}
+function applyUI(){
+  document.body.style.setProperty('--zh',[18,24,32][ui.size]+'px');
+  document.body.classList.toggle('zhonly',!ui.bi);
+  $('bi').textContent=ui.bi?'雙語':'僅中文';
+  store.set('ui',ui);
+}
+$('aa').onclick=()=>{ui.size=(ui.size+1)%3;applyUI()};
+$('bi').onclick=()=>{ui.bi=!ui.bi;applyUI()};
+
+const url=p=>cfg.base.replace(/\/+$/,'')+p;
+async function api(path,opt={}){
+  const r=await fetch(url(path),{...opt,signal:AbortSignal.timeout(30000),
+    headers:{Authorization:'Bearer '+cfg.key,...opt.headers}});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+async function translate(ko){
+  const j=await api('/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({model:cfg.model,temperature:0.2,messages:[
+      {role:'system',content:'你是韓國偶像直播（例如 aespa）的口譯。把韓文口語翻成自然的台灣繁體中文。理解流行縮寫與飯圈用語；粉絲帳號、人名暱稱、英文單字保留原樣。只輸出譯文，不要解釋、引號或標籤。'},
+      {role:'user',content:ko}]})});
+  return (j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim();
+}
+
+function render(item){
+  const c=document.createElement('div');c.className='card';
+  const z=document.createElement('div');z.className='zh';z.textContent=item.zh;
+  const k=document.createElement('div');k.className='ko';k.textContent=item.ko;
+  c.append(z,k);$('list').append(c);$('list').scrollTop=$('list').scrollHeight;
+  return z;
+}
+function persist(s){
+  if(!s.items.length)return;
+  const all=store.get('sessions',[]).filter(x=>x.id!==s.id);
+  all.unshift(s);store.set('sessions',all);
+}
+function addLine(ko,s=session){
+  ko=ko.trim();if(!ko||!s)return;
+  const item={ko,zh:'翻譯中…'};s.items.push(item);
+  const el=render(item);persist(s);
+  const job=(cfg.base&&cfg.key)?translate(ko):Promise.reject(new Error('尚未設定 API'));
+  job.then(t=>item.zh=t||'（沒有譯文）',e=>item.zh='（翻譯失敗：'+e.message+'）')
+     .then(()=>{el.textContent=item.zh;persist(s)});
+}
+
+function startSpeech(){
+  const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!R)throw new Error('此瀏覽器不支援語音辨識，請改選 Asr');
+  const r=new R();r.lang='ko-KR';r.continuous=true;r.interimResults=true;
+  let alive=true;const s=session;
+  r.onresult=e=>{let tmp='';for(let i=e.resultIndex;i<e.results.length;i++){
+    const t=e.results[i][0].transcript;e.results[i].isFinal?addLine(t,s):tmp+=t}
+    status(tmp||'聆聽中…')};
+  r.onerror=e=>{if(['not-allowed','service-not-allowed','audio-capture','language-not-supported'].includes(e.error)){stop();status('無法辨識：'+e.error)}
+    else if(e.error!=='no-speech')status('辨識問題：'+e.error)};
+  r.onend=()=>{if(alive)setTimeout(()=>{if(alive)try{r.start()}catch{}},300)};
+  r.start();
+  return()=>{alive=false;r.stop()};
+}
+
+async function transcribe(blob,s){
+  const f=new FormData();
+  f.append('file',blob,'a.'+(blob.type.includes('mp4')?'mp4':'webm'));
+  f.append('model',cfg.asr);f.append('language','ko');
+  const j=await api('/audio/transcriptions',{method:'POST',body:f});
+  addLine(j.text||'',s);
+}
+
+async function startRecorder(tab){
+  if(!cfg.base||!cfg.key)throw new Error('Asr 模式要先到「設定」填 API');
+  const md=navigator.mediaDevices;
+  if(!md||(tab&&!md.getDisplayMedia))throw new Error('此裝置或網址不支援這種收音方式');
+  const stream=tab?await md.getDisplayMedia({video:true,audio:true}):await md.getUserMedia({audio:true});
+  if(!stream.getAudioTracks().length){stream.getTracks().forEach(t=>t.stop());throw new Error('沒有聲音，分享分頁時請勾選「分享分頁音訊」')}
+  const audio=new MediaStream(stream.getAudioTracks());
+  const ctx=new AudioContext();await ctx.resume();
+  const an=ctx.createAnalyser();ctx.createMediaStreamSource(audio).connect(an);
+  const buf=new Float32Array(an.fftSize),s=session;
+  let rec,voiced,began,quiet,alive=true;
+  function next(){
+    const parts=[],r=new MediaRecorder(audio),flag={v:false};
+    r.ondataavailable=e=>parts.push(e.data);
+    r.onstop=()=>{if(!flag.v)return;
+      const blob=new Blob(parts,{type:r.mimeType});
+      queue=queue.then(()=>transcribe(blob,s)).catch(e=>status('辨識失敗：'+e.message))};
+    r.start();rec=r;voiced=flag;began=quiet=Date.now();
+  }
+  next();
+  const timer=setInterval(()=>{
+    an.getFloatTimeDomainData(buf);
+    const rms=Math.sqrt(buf.reduce((a,x)=>a+x*x,0)/buf.length),now=Date.now();
+    if(rms>0.012){voiced.v=true;quiet=now}
+    const age=now-began;
+    if((voiced.v&&now-quiet>700&&age>1500)||age>9000){rec.stop();next()}
+  },100);
+  const end=()=>{if(!alive)return;alive=false;clearInterval(timer);rec.stop();stream.getTracks().forEach(t=>t.stop());ctx.close()};
+  stream.getTracks().forEach(t=>t.onended=()=>{if(alive)stop()});
+  return end;
+}
+
+async function start(){
+  const d=new Date();
+  session={id:d.getTime(),title:d.toLocaleString('zh-TW',{hour12:false}),items:[]};
+  $('list').textContent='';$('start').disabled=true;
+  try{
+    const v=$('source').value;
+    stopFn=v==='speech'?startSpeech():await startRecorder(v==='tab');
+    running=true;$('start').textContent='結束';$('start').classList.add('on');status('聆聽中…');
+    try{lock=await navigator.wakeLock?.request('screen')}catch{}
+  }catch(e){status(e.message)}
+  $('start').disabled=false;
+}
+function stop(){
+  running=false;stopFn?.();stopFn=null;lock?.release().catch(()=>{});lock=null;
+  $('start').textContent='開始';$('start').classList.remove('on');
+  status(session?.items.length?'已存到「紀錄」':'已結束');
+}
+$('start').onclick=()=>running?stop():start();
+
+const plain=s=>s.items.map(i=>/^（翻譯失敗|^翻譯中…$/.test(i.zh)?i.ko:i.zh+'\n'+i.ko).join('\n\n');
+async function copy(){
+  if(!session?.items.length)return status('目前沒有內容');
+  try{await navigator.clipboard.writeText(plain(session));status('已複製，可貼到 Discord')}
+  catch{status('複製失敗，請長按文字手動複製')}
+}
+$('copy').onclick=copy;
+
+function show(s){
+  if(running)stop();
+  session=s;$('list').textContent='';s.items.forEach(render);status(s.title);$('dHist').close();
+}
+$('hist').onclick=()=>{
+  const box=$('histList');box.textContent='';
+  const all=store.get('sessions',[]);
+  if(!all.length)box.textContent='還沒有紀錄';
+  all.forEach(s=>{const b=document.createElement('button');b.textContent=s.title+'（'+s.items.length+' 段）';
+    b.style.cssText='display:block;width:100%;margin-bottom:8px';b.onclick=()=>show(s);box.append(b)});
+  $('dHist').showModal();
+};
+$('closeHist').onclick=()=>$('dHist').close();
+
+function readForm(){for(const k of ['base','key','model','asr'])cfg[k]=$(k).value.trim()}
+$('cfg').onclick=()=>{for(const k of ['base','key','model','asr'])$(k).value=cfg[k];$('testOut').textContent='';$('dSet').showModal()};
+$('save').onclick=()=>{readForm();store.set('cfg',cfg);$('dSet').close()};
+$('test').onclick=async()=>{
+  readForm();$('testOut').textContent='測試中…';
+  try{const t=await translate('안녕하세요');$('testOut').textContent='翻譯成功：'+t}
+  catch(e){$('testOut').textContent='失敗：'+e.message+(e.name==='TypeError'?'（可能是網址錯誤、需校內網路，或伺服器不允許網頁呼叫）':'')}
+};
+applyUI();
+</script>
+</body>
+</html>
