@@ -94,12 +94,12 @@ function render(item){
   return z;
 }
 function persist(s){
-  if(!s.items.length)return;
+  if(!s.items.length||s.deleted)return;
   const all=store.get('sessions',[]).filter(x=>x.id!==s.id);
   all.unshift(s);store.set('sessions',all);
 }
 function addLine(ko,s=session){
-  ko=ko.trim();if(!ko||!s)return;
+  ko=ko.replace(/(^|\s)-\s*끝\s*[!.]*(-[!.]*)?(?=\s|$)/g,' ').trim();if(!ko||!s)return;
   const prev=s.items.slice(-3).map(i=>i.ko).join('\n');
   const item={ko,zh:'翻譯中…'};s.items.push(item);
   const el=render(item);persist(s);
@@ -209,14 +209,24 @@ function show(s){
   if(running)stop();
   session=s;$('list').textContent='';s.items.forEach(render);status(s.title);$('dHist').close();
 }
-$('hist').onclick=()=>{
+function drawHist(){
   const box=$('histList');box.textContent='';
   const all=store.get('sessions',[]);
   if(!all.length)box.textContent='還沒有紀錄';
-  all.forEach(s=>{const b=document.createElement('button');b.textContent=s.title+'（'+s.items.length+' 段）';
-    b.style.cssText='display:block;width:100%;margin-bottom:8px';b.onclick=()=>show(s);box.append(b)});
-  $('dHist').showModal();
-};
+  all.forEach(x=>{
+    const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;margin-bottom:8px';
+    const open=document.createElement('button');open.textContent=x.title+'（'+x.items.length+' 段）';
+    open.style.flex='1';open.onclick=()=>show(x);
+    const del=document.createElement('button');del.textContent='刪除';del.className='del';
+    del.onclick=()=>{
+      if(!confirm('確定刪除 '+x.title+' 的紀錄？刪掉就救不回來。'))return;
+      if(session?.id===x.id){session.deleted=true;if(running)stop();session=null;$('list').textContent='';status('已刪除')}
+      store.set('sessions',store.get('sessions',[]).filter(y=>y.id!==x.id));drawHist();
+    };
+    row.append(open,del);box.append(row);
+  });
+}
+$('hist').onclick=()=>{drawHist();$('dHist').showModal()};
 $('closeHist').onclick=()=>$('dHist').close();
 
 function readForm(){for(const k of ['base','key','model','asr','lang','terms'])cfg[k]=$(k).value.trim()}
