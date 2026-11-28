@@ -79,10 +79,12 @@ async function api(path,opt={}){
   return r.json();
 }
 async function translate(ko,prev=''){
-  const j=await api('/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({model:cfg.model,temperature:0.2,messages:[
-      {role:'system',content:'你是韓國偶像直播（例如 aespa）的口譯。把直播口語（以韓文為主，可能夾雜英文或其他語言）翻成自然的台灣繁體中文。理解流行縮寫與飯圈用語；粉絲帳號、人名暱稱、英文單字保留原樣。語音辨識可能聽錯發音相近的字，請依上下文與詞彙表判斷。只輸出目前這句的譯文，不要解釋、引號或標籤。'+(cfg.terms?'\n詞彙表（韓文=譯法）：\n'+cfg.terms:'')+(prev?'\n前文（僅供理解，不要翻譯）：\n'+prev:'')},
-      {role:'user',content:ko}]})});
+  const req={model:cfg.model,temperature:0.2,chat_template_kwargs:{enable_thinking:false},messages:[
+      {role:'system',content:'你是韓國偶像直播（例如 aespa）的口譯。把直播口語（以韓文為主，可能夾雜英文或其他語言）翻成自然的台灣繁體中文。理解流行縮寫與飯圈用語；粉絲帳號、人名暱稱、英文單字保留原樣。語音辨識可能聽錯發音相近的字，請依上下文與詞彙表判斷。韓文口語常省略主詞和受詞，請依前文推斷是誰在做什麼；某個詞明顯不合理時，推回發音相近且符合前文的詞。前文的舊譯文可能有錯，不必照抄。只輸出目前這句的譯文，不要解釋、引號或標籤。'+(cfg.terms?'\n詞彙表（韓文=譯法）：\n'+cfg.terms:'')+(prev?'\n前文（韓文 → 先前譯文，僅供理解，不要翻譯）：\n'+prev:'')},
+      {role:'user',content:ko}]};
+  const send=()=>api('/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(req)});
+  // 伺服器不接受關閉思考的參數時，拿掉再送一次
+  const j=await send().catch(e=>{if(!/^HTTP (400|422)/.test(e.message))throw e;delete req.chat_template_kwargs;return send()});
   return (j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim();
 }
 
@@ -100,10 +102,10 @@ function persist(s){
 }
 function addLine(ko,s=session){
   ko=ko.replace(/(^|\s)-\s*끝\s*[!.]*(-[!.]*)?(?=\s|$)/g,' ').trim();if(!ko||!s)return;
-  const prev=s.items.slice(-3).map(i=>i.ko).join('\n');
+  const prev=s.items.slice(-6).map(i=>/^（翻譯失敗|^翻譯中…$/.test(i.zh)?i.ko:i.ko+' → '+i.zh).join('\n');
   const item={ko,zh:'翻譯中…'};s.items.push(item);
   const el=render(item);persist(s);
-  const job=(cfg.base&&cfg.key)?translate(ko,prev):Promise.reject(new Error('尚未設定 API'));
+  const job=(cfg.base&&cfg.key)?translate(ko,prev).then(t=>/[가-힣]/.test(t)&&!/[\u4e00-\u9fff]/.test(t)?translate(ko):t):Promise.reject(new Error('尚未設定 API'));
   job.then(t=>item.zh=t||'（沒有譯文）',e=>item.zh='（翻譯失敗：'+e.message+'）')
      .then(()=>{el.textContent=item.zh;persist(s)});
 }
@@ -174,9 +176,9 @@ async function startRecorder(tab){
   const timer=setInterval(()=>{
     an.getFloatTimeDomainData(buf);
     const rms=Math.sqrt(buf.reduce((a,x)=>a+x*x,0)/buf.length),now=Date.now();
-    if(rms>0.012){voiced.v=true;quiet=now}
+    if(rms>0.003){voiced.v=true;quiet=now}
     const age=now-began;
-    if((voiced.v&&now-quiet>400&&age>1200)||age>5000){rec.stop();next()}
+    if((voiced.v&&now-quiet>700&&age>2500)||age>8000){rec.stop();next()}
   },100);
   const end=()=>{if(!alive)return;alive=false;clearInterval(timer);rec.stop();stream.getTracks().forEach(t=>t.stop());ctx.close()};
   stream.getTracks().forEach(t=>t.onended=()=>{if(alive)stop()});
