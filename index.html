@@ -46,6 +46,8 @@ dialog{background:#1a1a1a;color:#eee;border:1px solid #444;border-radius:14px;wi
   <label>API Key<input id="key" type="password" autocomplete="off"></label>
   <label>翻譯模型<input id="model" autocapitalize="off"></label>
   <label>語音辨識模型<input id="asr" autocapitalize="off"></label>
+  <label>辨識語言（只影響 Asr 模式）<select id="lang" style="width:100%;margin:4px 0 10px"><option value="">自動判斷（韓英混講）</option><option value="ko">固定韓文</option></select></label>
+  <label>詞彙表（每行一個：韓文=要顯示的寫法）<textarea id="terms" rows="7" style="width:100%;font-size:16px;background:#222;color:#eee;border:1px solid #444;border-radius:10px;padding:8px;margin:4px 0 10px"></textarea></label>
   <button id="test">測試連線</button> <button id="save">儲存</button>
   <p id="testOut"></p>
 </dialog>
@@ -55,7 +57,7 @@ dialog{background:#1a1a1a;color:#eee;border:1px solid #444;border-radius:14px;wi
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},
   set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{status('無法儲存，請先複製逐字稿')}}};
-const cfg=Object.assign({base:'',key:'',model:'Furen-std',asr:'Asr'},store.get('cfg',{}));
+const cfg=Object.assign({base:'',key:'',model:'Furen-std',asr:'Asr',lang:'',terms:'에스파=aespa\n윈터=Winter\n민터=Winter\n카리나=Karina\n지젤=Giselle\n닝닝=Ningning\n마이=MY（粉絲名，僅指粉絲時）\n직관=到現場看'},store.get('cfg',{}));
 const ui=Object.assign({size:1,bi:true},store.get('ui',{}));
 let session=null,running=false,stopFn=null,lock=null,queue=Promise.resolve();
 
@@ -76,10 +78,10 @@ async function api(path,opt={}){
   if(!r.ok) throw new Error('HTTP '+r.status+' '+(await r.text().catch(()=>'')).split(cfg.key).join('***').slice(0,200));
   return r.json();
 }
-async function translate(ko){
+async function translate(ko,prev=''){
   const j=await api('/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({model:cfg.model,temperature:0.2,messages:[
-      {role:'system',content:'你是韓國偶像直播（例如 aespa）的口譯。把韓文口語翻成自然的台灣繁體中文。理解流行縮寫與飯圈用語；粉絲帳號、人名暱稱、英文單字保留原樣。只輸出譯文，不要解釋、引號或標籤。'},
+      {role:'system',content:'你是韓國偶像直播（例如 aespa）的口譯。把直播口語（以韓文為主，可能夾雜英文或其他語言）翻成自然的台灣繁體中文。理解流行縮寫與飯圈用語；粉絲帳號、人名暱稱、英文單字保留原樣。語音辨識可能聽錯發音相近的字，請依上下文與詞彙表判斷。只輸出目前這句的譯文，不要解釋、引號或標籤。'+(cfg.terms?'\n詞彙表（韓文=譯法）：\n'+cfg.terms:'')+(prev?'\n前文（僅供理解，不要翻譯）：\n'+prev:'')},
       {role:'user',content:ko}]})});
   return (j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/g,'').trim();
 }
@@ -98,9 +100,10 @@ function persist(s){
 }
 function addLine(ko,s=session){
   ko=ko.trim();if(!ko||!s)return;
+  const prev=s.items.slice(-3).map(i=>i.ko).join('\n');
   const item={ko,zh:'翻譯中…'};s.items.push(item);
   const el=render(item);persist(s);
-  const job=(cfg.base&&cfg.key)?translate(ko):Promise.reject(new Error('尚未設定 API'));
+  const job=(cfg.base&&cfg.key)?translate(ko,prev):Promise.reject(new Error('尚未設定 API'));
   job.then(t=>item.zh=t||'（沒有譯文）',e=>item.zh='（翻譯失敗：'+e.message+'）')
      .then(()=>{el.textContent=item.zh;persist(s)});
 }
@@ -135,8 +138,11 @@ async function toWav(blob){
 async function transcribe(blob,s){
   const f=new FormData();
   f.append('file',await toWav(blob),'a.wav');
-  f.append('model',cfg.asr);f.append('language','ko');
-  const j=await api('/audio/transcriptions',{method:'POST',body:f});
+  f.append('model',cfg.asr);
+  const hint=cfg.terms.split('\n').map(l=>l.split('=')[0].trim()).filter(w=>w&&w!=='민터').join(', ');
+  if(hint)f.append('prompt',hint.slice(0,200));if(cfg.lang)f.append('language',cfg.lang);
+  const send=()=>api('/audio/transcriptions',{method:'POST',body:f});
+  const j=await send().catch(e=>{if(!f.has('prompt')||!e.message.startsWith('HTTP 400'))throw e;f.delete('prompt');return send()});
   addLine(j.text||'',s);
 }
 
@@ -213,8 +219,8 @@ $('hist').onclick=()=>{
 };
 $('closeHist').onclick=()=>$('dHist').close();
 
-function readForm(){for(const k of ['base','key','model','asr'])cfg[k]=$(k).value.trim()}
-$('cfg').onclick=()=>{for(const k of ['base','key','model','asr'])$(k).value=cfg[k];$('testOut').textContent='';$('dSet').showModal()};
+function readForm(){for(const k of ['base','key','model','asr','lang','terms'])cfg[k]=$(k).value.trim()}
+$('cfg').onclick=()=>{for(const k of ['base','key','model','asr','lang','terms'])$(k).value=cfg[k];$('testOut').textContent='';$('dSet').showModal()};
 $('save').onclick=()=>{readForm();store.set('cfg',cfg);$('dSet').close()};
 $('test').onclick=async()=>{
   readForm();$('testOut').textContent='測試中…';
