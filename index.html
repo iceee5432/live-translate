@@ -26,7 +26,6 @@ dialog{background:#1a1a1a;color:#eee;border:1px solid #444;border-radius:14px;wi
 <header>
   <select id="source" aria-label="收音方式">
     <option value="dual">雙裝置｜聽另一台</option>
-    <option value="solo">單一裝置｜外放收音（實驗）</option>
     <option value="tab">單一電腦｜抓分頁聲音</option>
   </select>
   <button id="aa">Aa</button>
@@ -148,35 +147,36 @@ async function transcribe(blob,s){
   if(hint)f.append('prompt',hint.slice(0,200));if(cfg.lang)f.append('language',cfg.lang);
   const send=()=>api('/audio/transcriptions',{method:'POST',body:f});
   const j=await send().catch(e=>{if(!f.has('prompt')||!e.message.startsWith('HTTP 400'))throw e;f.delete('prompt');return send()});
-  addLine(j.text||'',s);
+  return j.text||'';
 }
 
-async function startRecorder(tab,solo){
+async function startRecorder(tab){
   if(!cfg.base||!cfg.key)throw new Error('Asr 模式要先到「設定」填 API');
   const md=navigator.mediaDevices;
   if(!md||(tab&&!md.getDisplayMedia))throw new Error('此裝置或網址不支援這種收音方式');
-  const stream=tab?await md.getDisplayMedia({video:true,audio:true}):await md.getUserMedia({audio:solo?{echoCancellation:false,noiseSuppression:false,autoGainControl:false}:true});
+  const stream=tab?await md.getDisplayMedia({video:true,audio:true}):await md.getUserMedia({audio:true});
   if(!stream.getAudioTracks().length){stream.getTracks().forEach(t=>t.stop());throw new Error('沒有聲音，分享分頁時請勾選「分享分頁音訊」')}
   const audio=new MediaStream(stream.getAudioTracks());
   const ctx=new AudioContext();await ctx.resume();
   const an=ctx.createAnalyser();ctx.createMediaStreamSource(audio).connect(an);
   const buf=new Float32Array(an.fftSize),s=session;
-  let rec,voiced,began,quiet,alive=true,peak=0;window.peakLevel=()=>peak;
+  let rec,voiced,began,quiet,alive=true;
   function next(){
     const parts=[],r=new MediaRecorder(audio),flag={v:false};
     r.ondataavailable=e=>parts.push(e.data);
     r.onstop=()=>{if(!flag.v)return;
       const blob=new Blob(parts,{type:r.mimeType});
-      queue=queue.then(()=>transcribe(blob,s)).catch(e=>status('辨識失敗：'+e.message))};
+      const text=transcribe(blob,s).catch(e=>{status('辨識失敗：'+e.message);return ''});
+      queue=queue.then(async()=>addLine(await text,s))};
     r.start();rec=r;voiced=flag;began=quiet=Date.now();
   }
   next();
   const timer=setInterval(()=>{
     an.getFloatTimeDomainData(buf);
     const rms=Math.sqrt(buf.reduce((a,x)=>a+x*x,0)/buf.length),now=Date.now();
-    peak=Math.max(peak,rms);if(rms>(solo?0.004:0.012)){voiced.v=true;quiet=now}
+    if(rms>0.012){voiced.v=true;quiet=now}
     const age=now-began;
-    if((voiced.v&&now-quiet>700&&age>1500)||age>9000){rec.stop();next()}
+    if((voiced.v&&now-quiet>400&&age>1200)||age>5000){rec.stop();next()}
   },100);
   const end=()=>{if(!alive)return;alive=false;clearInterval(timer);rec.stop();stream.getTracks().forEach(t=>t.stop());ctx.close()};
   stream.getTracks().forEach(t=>t.onended=()=>{if(alive)stop()});
@@ -189,7 +189,7 @@ async function start(){
   $('list').textContent='';$('start').disabled=true;
   try{
     const v=$('source').value==='dual'?'speech':$('source').value;
-    stopFn=v==='speech'?startSpeech():await startRecorder(v==='tab',v==='solo');
+    stopFn=v==='speech'?startSpeech():await startRecorder(v==='tab');
     running=true;$('start').textContent='結束';$('start').classList.add('on');status('聆聽中…');
     try{lock=await navigator.wakeLock?.request('screen')}catch{}
   }catch(e){status(e.message)}
@@ -243,7 +243,7 @@ $('test').onclick=async()=>{
   catch(e){$('testOut').textContent='失敗：'+e.message+(e.name==='TypeError'?'（可能是網址錯誤、需校內網路，或伺服器不允許網頁呼叫）':'')}
 };
 const HINTS={dual:'一台播直播，另一台開本頁聽',
-  solo:'同一台播直播又收音：請外放、不要戴耳機。不保證收得到',tab:'Windows 電腦用 Chrome／Edge，直播和本頁開在同一台'};
+  tab:'Windows 電腦用 Chrome／Edge，直播和本頁開在同一台'};
 const showHint=()=>$('hint').textContent=HINTS[$('source').value];
 if(!navigator.mediaDevices?.getDisplayMedia)$('source').querySelector('[value=tab]').disabled=true;
 $('source').onchange=showHint;showHint();
